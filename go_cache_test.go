@@ -26,8 +26,8 @@ func setupGoCacheDriverWithPrefix[V any](t *testing.T, prefix string) *GoCacheDr
 	driver, err := Use[V](driverName)
 	require.NoError(t, err, "use go-cache driver")
 
-	driver.WithCtx(context.Background())
-	driver.WithSerializer(&JSONSerializer{})
+	driver = driver.WithCtx(context.Background())
+	driver = driver.WithSerializer(&JSONSerializer{})
 	return driver.(*GoCacheDriver[V])
 }
 
@@ -123,3 +123,26 @@ func TestGoCacheComplexNumberOperationsReturnError(t *testing.T) {
 	_, err = driver.Decrement(key, value)
 	assert.Error(t, err)
 }
+
+func TestGoCacheWithCtxReturnsDerivedDriver(t *testing.T) {
+	driver := setupGoCacheDriver[string](t)
+	ctx := context.WithValue(context.Background(), testContextKey{}, "derived")
+
+	derived := driver.WithCtx(ctx).(*GoCacheDriver[string])
+
+	assert.NotSame(t, driver, derived)
+	assert.Equal(t, "derived", derived.ctx.Value(testContextKey{}))
+	assert.Nil(t, driver.ctx.Value(testContextKey{}))
+}
+
+func TestGoCacheWithSerializerReturnsDerivedDriver(t *testing.T) {
+	driver := setupGoCacheDriver[string](t)
+
+	derived := driver.WithSerializer(prefixSerializer{}).(*GoCacheDriver[string])
+
+	assert.NotSame(t, driver, derived)
+	assert.IsType(t, prefixSerializer{}, derived.serializer)
+	assert.IsType(t, &JSONSerializer{}, driver.serializer)
+}
+
+type testContextKey struct{}

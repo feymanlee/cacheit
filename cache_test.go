@@ -5,43 +5,67 @@ import (
 	"testing"
 	"time"
 
+	"github.com/alicebob/miniredis/v2"
 	"github.com/go-redis/redis/v8"
-	"github.com/patrickmn/go-cache"
+	gocache "github.com/patrickmn/go-cache"
 	"github.com/spf13/cast"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // TestRegisterRedisDriver tests the RegisterRedisDriver function
 func TestRegisterRedisDriver(t *testing.T) {
-	redisClient := redis.NewClient(&redis.Options{
-		Addr: "localhost:6379",
+	mr, err := miniredis.Run()
+	require.NoError(t, err)
+	t.Cleanup(mr.Close)
+
+	redisClient := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() {
+		require.NoError(t, redisClient.Close())
 	})
-	err := RegisterRedisDriver("redis_test", redisClient, "cache_prefix")
+
+	driverName := nextDriverName("redis_register")
+	err = RegisterRedisDriver(driverName, redisClient, "cache_prefix")
 	assert.NoError(t, err)
 
-	err = RegisterRedisDriver("redis_test", redisClient, "cache_prefix")
+	err = RegisterRedisDriver(driverName, redisClient, "cache_prefix")
 	assert.Error(t, err)
-
-	SetDefault("redis_test")
 }
 
 // TestRegisterGoCacheDriver tests the RegisterGoCacheDriver function
 func TestRegisterGoCacheDriver(t *testing.T) {
-	memCache := cache.New(5*time.Minute, 10*time.Minute)
-	err := RegisterGoCacheDriver("memory_test", memCache, "cache_prefix")
+	memCache := gocache.New(5*time.Minute, 10*time.Minute)
+	driverName := nextDriverName("memory_register")
+	err := RegisterGoCacheDriver(driverName, memCache, "cache_prefix")
 	assert.NoError(t, err)
 
-	err = RegisterGoCacheDriver("memory_test", memCache, "cache_prefix")
+	err = RegisterGoCacheDriver(driverName, memCache, "cache_prefix")
 	assert.Error(t, err)
 }
 
 // TestUse tests the Use function
 func TestUse(t *testing.T) {
-	d, err := Use[string]("redis_test")
+	mr, err := miniredis.Run()
+	require.NoError(t, err)
+	t.Cleanup(mr.Close)
+
+	redisClient := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() {
+		require.NoError(t, redisClient.Close())
+	})
+
+	redisDriverName := nextDriverName("redis_use")
+	require.NoError(t, RegisterRedisDriver(redisDriverName, redisClient, "cache_prefix"))
+
+	memCache := gocache.New(5*time.Minute, 10*time.Minute)
+	memoryDriverName := nextDriverName("memory_use")
+	require.NoError(t, RegisterGoCacheDriver(memoryDriverName, memCache, "cache_prefix"))
+
+	d, err := Use[string](redisDriverName)
 	assert.NoError(t, err)
 	assert.NotNil(t, d)
 
-	d, err = Use[string]("memory_test")
+	d, err = Use[string](memoryDriverName)
 	assert.NoError(t, err)
 	assert.NotNil(t, d)
 
@@ -52,6 +76,12 @@ func TestUse(t *testing.T) {
 
 // TestUseDefault tests the UseDefault function
 func TestUseDefault(t *testing.T) {
+	driver := setupGoCacheDriverWithPrefix[string](t, "default_prefix")
+	driverName := nextDriverName("default_driver")
+	require.NoError(t, RegisterGoCacheDriver(driverName, driver.memCache, "default_prefix"))
+	SetDefault(driverName)
+	t.Cleanup(UnSetDefault)
+
 	d := UseDefault[string]()
 	assert.NotNil(t, d)
 	assert.Panics(t, func() {

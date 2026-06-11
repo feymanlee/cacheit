@@ -2,6 +2,8 @@ package cacheit
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -47,8 +49,8 @@ func setupRedisDriverWithPrefix[V any](t *testing.T, prefix string) *RedisDriver
 	driver, err := Use[V](driverName)
 	require.NoError(t, err, "use redis driver")
 
-	driver.WithCtx(context.Background())
-	driver.WithSerializer(&JSONSerializer{})
+	driver = driver.WithCtx(context.Background())
+	driver = driver.WithSerializer(&JSONSerializer{})
 	return driver.(*RedisDriver[V])
 }
 
@@ -136,6 +138,64 @@ func TestRedisManyAndDelManyEmptyInput(t *testing.T) {
 	assert.NoError(t, driver.DelMany(nil))
 }
 
+func TestRedisManyReturnsErrorOnDeserializeFailure(t *testing.T) {
+	driver := setupRedisDriver[string](t)
+
+	assert.NoError(t, driver.Set("valid", "value", time.Minute))
+	assert.NoError(t, driver.redisClient.Set(context.Background(), driver.getCacheKey("invalid"), "{", time.Minute).Err())
+
+	got, err := driver.Many([]string{"valid", "invalid"})
+	require.Error(t, err)
+	assert.Nil(t, got)
+	assert.Contains(t, err.Error(), "invalid")
+}
+
+func TestRedisManyReturnsValidItems(t *testing.T) {
+	driver := setupRedisDriver[string](t)
+
+	assert.NoError(t, driver.SetMany([]Many[string]{
+		{Key: "first", Value: "one", TTL: time.Minute},
+		{Key: "second", Value: "two", TTL: time.Minute},
+	}))
+
+	got, err := driver.Many([]string{"first", "second", "missing"})
+	assert.NoError(t, err)
+	assert.Equal(t, map[string]string{
+		"first":  "one",
+		"second": "two",
+	}, got)
+}
+
+func TestRedisWithCtxReturnsDerivedDriver(t *testing.T) {
+	driver := setupRedisDriver[string](t)
+	assert.NoError(t, driver.Set("key", "value", time.Minute))
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	derived := driver.WithCtx(ctx)
+	_, err := derived.Get("key")
+	assert.Error(t, err)
+
+	got, err := driver.Get("key")
+	assert.NoError(t, err)
+	assert.Equal(t, "value", got)
+}
+
+func TestRedisWithSerializerReturnsDerivedDriver(t *testing.T) {
+	driver := setupRedisDriver[string](t)
+	derived := driver.WithSerializer(prefixSerializer{})
+
+	assert.NoError(t, derived.Set("derived", "value", time.Minute))
+
+	got, err := derived.Get("derived")
+	assert.NoError(t, err)
+	assert.Equal(t, "value", got)
+
+	_, err = driver.Get("derived")
+	assert.Error(t, err)
+}
+
 func TestRedisFlushWithPrefixOnlyDeletesMatchingKeys(t *testing.T) {
 	mr, err := miniredis.Run()
 	require.NoError(t, err)
@@ -214,4 +274,22 @@ func TestDefaultDriverNameConcurrentAccess(t *testing.T) {
 		}()
 	}
 	wg.Wait()
+}
+
+type prefixSerializer struct{}
+
+func (prefixSerializer) Serialize(v any) ([]byte, error) {
+	data, err := json.Marshal(v)
+	if err != nil {
+		return nil, err
+	}
+	return append([]byte("prefix:"), data...), nil
+}
+
+func (prefixSerializer) UnSerialize(data []byte, v any) error {
+	const prefix = "prefix:"
+	if len(data) < len(prefix) || string(data[:len(prefix)]) != prefix {
+		return errors.New("missing serializer prefix")
+	}
+	return json.Unmarshal(data[len(prefix):], v)
 }

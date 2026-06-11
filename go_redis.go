@@ -60,7 +60,7 @@ func (d *RedisDriver[V]) Many(keys []string) (map[string]V, error) {
 		var v V
 		err = d.serializer.UnSerialize([]byte(cast.ToString(r)), &v)
 		if err != nil {
-			continue
+			return nil, fmt.Errorf("deserialize cache item for key %q: %w", keys[i], err)
 		}
 
 		results[keys[i]] = v
@@ -258,13 +258,15 @@ func (d *RedisDriver[V]) TTL(key string) (ttl time.Duration, err error) {
 }
 
 func (d *RedisDriver[V]) WithCtx(ctx context.Context) Driver[V] {
-	d.ctx = ctx
-	return d
+	derived := *d
+	derived.ctx = ctx
+	return &derived
 }
 
 func (d *RedisDriver[V]) WithSerializer(serializer Serializer) Driver[V] {
-	d.serializer = serializer
-	return d
+	derived := *d
+	derived.serializer = serializer
+	return &derived
 }
 
 func normalizeTTL(ttl time.Duration) time.Duration {

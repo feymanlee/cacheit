@@ -327,7 +327,7 @@ default:
 
 ### Context
 
-`WithCtx` 对 Redis 驱动特别有用，可以为网络操作设置超时或取消信号：
+`WithCtx` 对 Redis 驱动特别有用，可以为网络操作设置超时或取消信号。它会返回一个派生 driver，不会修改原 driver，调用方应使用返回值：
 
 ```go
 ctx, cancel := context.WithTimeout(context.Background(), time.Second)
@@ -351,6 +351,8 @@ type Serializer interface {
 
 driver = driver.WithSerializer(&cacheit.JSONSerializer{})
 ```
+
+`WithSerializer` 同样返回派生 driver，不会修改原 driver。
 
 ## Development
 

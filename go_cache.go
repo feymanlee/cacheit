@@ -231,11 +231,13 @@ func (d *GoCacheDriver[V]) TTL(key string) (ttl time.Duration, err error) {
 }
 
 func (d *GoCacheDriver[V]) WithCtx(ctx context.Context) Driver[V] {
-	d.ctx = ctx
-	return d
+	derived := *d
+	derived.ctx = ctx
+	return &derived
 }
 
 func (d *GoCacheDriver[V]) WithSerializer(serializer Serializer) Driver[V] {
-	d.serializer = serializer
-	return d
+	derived := *d
+	derived.serializer = serializer
+	return &derived
 }

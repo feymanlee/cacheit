@@ -8,8 +8,9 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/go-redis/redis/v8"
+	redisv8 "github.com/go-redis/redis/v8"
 	gocache "github.com/patrickmn/go-cache"
+	redisv9 "github.com/redis/go-redis/v9"
 	"github.com/samber/lo"
 )
 
@@ -96,11 +97,11 @@ type Driver[V any] interface {
 }
 
 type baseDriver struct {
-	driverType  DriverType
-	prefix      string
-	redisClient *redis.Client
-	memCache    *gocache.Cache
-	serializer  Serializer
+	driverType DriverType
+	prefix     string
+	redisStore redisStore
+	memCache   *gocache.Cache
+	serializer Serializer
 	// last error
 	ctx context.Context
 }
@@ -123,7 +124,7 @@ func newDriver(driverType DriverType, optionFns ...OptionFunc) (*baseDriver, err
 
 // RegisterRedisDriver registers a Redis driver with the given driverName.
 // This function creates a new driver based on the provided redis client and registers it in registerDrivers.
-func RegisterRedisDriver(driverName string, redis *redis.Client, cacheKeyPrefix string) error {
+func RegisterRedisDriver(driverName string, redis *redisv8.Client, cacheKeyPrefix string) error {
 	d, err := newDriver(driverRedis, withRedisClient(redis), withPrefix(cacheKeyPrefix))
 	if err != nil {
 		return err
@@ -131,6 +132,20 @@ func RegisterRedisDriver(driverName string, redis *redis.Client, cacheKeyPrefix 
 	_, loaded := registerDrivers.LoadOrStore(driverName, d)
 	if loaded {
 		return fmt.Errorf("redis driver: %s already registered", driverName)
+	}
+	return nil
+}
+
+// RegisterRedisV9Driver registers a Redis v9 driver with the given driverName.
+// This function creates a new driver based on the provided redis v9 client and registers it in registerDrivers.
+func RegisterRedisV9Driver(driverName string, redis *redisv9.Client, cacheKeyPrefix string) error {
+	d, err := newDriver(driverRedis, withRedisV9Client(redis), withPrefix(cacheKeyPrefix))
+	if err != nil {
+		return err
+	}
+	_, loaded := registerDrivers.LoadOrStore(driverName, d)
+	if loaded {
+		return fmt.Errorf("redis v9 driver: %s already registered", driverName)
 	}
 	return nil
 }

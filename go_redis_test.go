@@ -29,6 +29,12 @@ func setupRedisDriver[V any](t *testing.T) *RedisDriver[V] {
 
 func setupRedisDriverWithPrefix[V any](t *testing.T, prefix string) *RedisDriver[V] {
 	t.Helper()
+	driver, _ := setupRedisDriverWithPrefixAndClient[V](t, prefix)
+	return driver
+}
+
+func setupRedisDriverWithPrefixAndClient[V any](t *testing.T, prefix string) (*RedisDriver[V], *redis.Client) {
+	t.Helper()
 
 	mr, err := miniredis.Run()
 	require.NoError(t, err, "setup miniredis")
@@ -51,7 +57,7 @@ func setupRedisDriverWithPrefix[V any](t *testing.T, prefix string) *RedisDriver
 
 	driver = driver.WithCtx(context.Background())
 	driver = driver.WithSerializer(&JSONSerializer{})
-	return driver.(*RedisDriver[V])
+	return driver.(*RedisDriver[V]), client
 }
 
 func TestRedisDriver(t *testing.T) {
@@ -139,10 +145,10 @@ func TestRedisManyAndDelManyEmptyInput(t *testing.T) {
 }
 
 func TestRedisManyReturnsErrorOnDeserializeFailure(t *testing.T) {
-	driver := setupRedisDriver[string](t)
+	driver, client := setupRedisDriverWithPrefixAndClient[string](t, "cache_prefix")
 
 	assert.NoError(t, driver.Set("valid", "value", time.Minute))
-	assert.NoError(t, driver.redisClient.Set(context.Background(), driver.getCacheKey("invalid"), "{", time.Minute).Err())
+	assert.NoError(t, client.Set(context.Background(), driver.getCacheKey("invalid"), "{", time.Minute).Err())
 
 	got, err := driver.Many([]string{"valid", "invalid"})
 	require.Error(t, err)
@@ -237,24 +243,24 @@ func TestRedisFlushWithPrefixOnlyDeletesMatchingKeys(t *testing.T) {
 }
 
 func TestRedisFlushWithoutPrefixDeletesAllKeys(t *testing.T) {
-	driver := setupRedisDriverWithPrefix[string](t, "")
+	driver, client := setupRedisDriverWithPrefixAndClient[string](t, "")
 
 	assert.NoError(t, driver.Set("managed", "value", time.Minute))
-	assert.NoError(t, driver.redisClient.Set(context.Background(), "raw", "value", time.Minute).Err())
+	assert.NoError(t, client.Set(context.Background(), "raw", "value", time.Minute).Err())
 
 	assert.NoError(t, driver.Flush())
 
 	_, err := driver.Get("managed")
 	assert.ErrorIs(t, err, ErrCacheMiss)
 
-	_, err = driver.redisClient.Get(context.Background(), "raw").Result()
+	_, err = client.Get(context.Background(), "raw").Result()
 	assert.ErrorIs(t, err, redis.Nil)
 }
 
 func TestDefaultDriverNameConcurrentAccess(t *testing.T) {
-	driver := setupRedisDriver[string](t)
+	_, client := setupRedisDriverWithPrefixAndClient[string](t, "cache_prefix")
 	driverName := nextDriverName("default_driver_race")
-	require.NoError(t, RegisterRedisDriver(driverName, driver.redisClient, "default_driver_race"))
+	require.NoError(t, RegisterRedisDriver(driverName, client, "default_driver_race"))
 
 	var wg sync.WaitGroup
 	for i := 0; i < 20; i++ {

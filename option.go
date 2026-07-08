@@ -1,8 +1,9 @@
 package cacheit
 
 import (
-	"github.com/go-redis/redis/v8"
+	redisv8 "github.com/go-redis/redis/v8"
 	gocache "github.com/patrickmn/go-cache"
+	redisv9 "github.com/redis/go-redis/v9"
 )
 
 type OptionFunc func(driver *baseDriver) error
@@ -16,9 +17,17 @@ func withPrefix(prefix string) OptionFunc {
 }
 
 // withRedisClient set a redis client
-func withRedisClient(redis *redis.Client) OptionFunc {
+func withRedisClient(redis *redisv8.Client) OptionFunc {
 	return func(driver *baseDriver) error {
-		driver.redisClient = redis
+		driver.redisStore = newRedisV8Store(redis)
+		return nil
+	}
+}
+
+// withRedisV9Client set a redis v9 client
+func withRedisV9Client(redis *redisv9.Client) OptionFunc {
+	return func(driver *baseDriver) error {
+		driver.redisStore = newRedisV9Store(redis)
 		return nil
 	}
 }

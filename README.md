@@ -7,7 +7,9 @@
 [![Go Reference](https://pkg.go.dev/badge/github.com/feymanlee/cacheit.svg)](https://pkg.go.dev/github.com/feymanlee/cacheit)
 [![License](https://img.shields.io/github/license/feymanlee/cacheit)](./LICENSE)
 
-`cacheit` 是一个轻量级 Go 缓存库，基于泛型提供统一的缓存接口，支持 [go-redis v8](https://github.com/redis/go-redis/tree/v8) 和 [go-cache](https://github.com/patrickmn/go-cache) 两种驱动。
+`cacheit` 是一个轻量级 Go 缓存库，基于泛型提供统一的缓存接口，支持 [go-redis v8](https://github.com/redis/go-redis/tree/v8)、[go-redis v9](https://github.com/redis/go-redis) 和 [go-cache](https://github.com/patrickmn/go-cache) 驱动。
+
+当前版本要求 Go 1.24.13 或更高版本。
 
 ## Features
 
@@ -26,7 +28,7 @@ go get github.com/feymanlee/cacheit
 
 ## Quick Start
 
-### Redis
+### Redis v8
 
 ```go
 package main
@@ -46,6 +48,47 @@ func main() {
 	})
 
 	if err := cacheit.RegisterRedisDriver("redis", redisClient, "app_cache"); err != nil {
+		log.Fatal(err)
+	}
+
+	driver, err := cacheit.Use[string]("redis")
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	if err := driver.Set("hello", "world", time.Minute); err != nil {
+		log.Fatal(err)
+	}
+
+	value, err := driver.Get("hello")
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	fmt.Println(value)
+}
+```
+
+### Redis v9
+
+```go
+package main
+
+import (
+	"fmt"
+	"log"
+	"time"
+
+	"github.com/feymanlee/cacheit"
+	"github.com/redis/go-redis/v9"
+)
+
+func main() {
+	redisClient := redis.NewClient(&redis.Options{
+		Addr: "localhost:6379",
+	})
+
+	if err := cacheit.RegisterRedisV9Driver("redis", redisClient, "app_cache"); err != nil {
 		log.Fatal(err)
 	}
 
@@ -102,6 +145,7 @@ func main() {
 
 ```go
 err := cacheit.RegisterRedisDriver("redis", redisClient, "cache_prefix")
+err = cacheit.RegisterRedisV9Driver("redis_v9", redisV9Client, "cache_prefix")
 err = cacheit.RegisterGoCacheDriver("memory", memCache, "cache_prefix")
 ```
 
@@ -153,7 +197,7 @@ type Driver[V any] interface {
 - `TTL` 返回 `cacheit.NoExpirationTTL` 表示 key 存在且不过期。
 - `TTL` 返回 `cacheit.ItemNotExistedTTL` 表示 key 不存在。
 
-Redis 驱动使用 go-redis v8：`expiration == 0` 表示不过期，`redis.KeepTTL` 表示保留已有 TTL，二者语义不同。
+Redis 驱动使用 go-redis v8/v9：`expiration == 0` 表示不过期，`redis.KeepTTL` 表示保留已有 TTL，二者语义不同。
 
 ### Prefix And Flush
 

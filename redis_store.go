@@ -15,21 +15,23 @@ type redisSetItem struct {
 	ttl   time.Duration
 }
 
+type redisValue struct {
+	value string
+	found bool
+}
+
 type redisStore interface {
 	Set(ctx context.Context, key string, value any, ttl time.Duration) error
 	SetMany(ctx context.Context, items []redisSetItem) error
-	SetNX(ctx context.Context, key string, value any, ttl time.Duration) (bool, error)
-	Get(ctx context.Context, key string) (string, error)
-	MGet(ctx context.Context, keys ...string) ([]any, error)
-	Del(ctx context.Context, keys ...string) error
-	Exists(ctx context.Context, key string) (int64, error)
-	Scan(ctx context.Context, cursor uint64, pattern string, count int64) ([]string, uint64, error)
-	FlushDB(ctx context.Context) error
+	Add(ctx context.Context, key string, value any, ttl time.Duration) (bool, error)
+	Get(ctx context.Context, key string) (redisValue, error)
+	MGet(ctx context.Context, keys ...string) ([]redisValue, error)
+	Delete(ctx context.Context, keys ...string) error
+	Has(ctx context.Context, key string) (bool, error)
+	Flush(ctx context.Context, prefix string) error
 	TTL(ctx context.Context, key string) (time.Duration, error)
-	IncrBy(ctx context.Context, key string, value int64) (int64, error)
-	DecrBy(ctx context.Context, key string, value int64) (int64, error)
-	IncrByFloat(ctx context.Context, key string, value float64) (float64, error)
-	IsNil(error) bool
+	Increment(ctx context.Context, key string, value any, kind numberKind) (any, error)
+	Decrement(ctx context.Context, key string, value any, kind numberKind) (any, error)
 }
 
 type redisV8Store struct {
@@ -54,52 +56,88 @@ func (s redisV8Store) SetMany(ctx context.Context, items []redisSetItem) error {
 	return err
 }
 
-func (s redisV8Store) SetNX(ctx context.Context, key string, value any, ttl time.Duration) (bool, error) {
+func (s redisV8Store) Add(ctx context.Context, key string, value any, ttl time.Duration) (bool, error) {
 	return s.client.SetNX(ctx, key, value, ttl).Result()
 }
 
-func (s redisV8Store) Get(ctx context.Context, key string) (string, error) {
-	return s.client.Get(ctx, key).Result()
+func (s redisV8Store) Get(ctx context.Context, key string) (redisValue, error) {
+	value, err := s.client.Get(ctx, key).Result()
+	if errors.Is(err, redisv8.Nil) {
+		return redisValue{}, nil
+	}
+	return redisValue{value: value, found: true}, err
 }
 
-func (s redisV8Store) MGet(ctx context.Context, keys ...string) ([]any, error) {
-	return s.client.MGet(ctx, keys...).Result()
+func (s redisV8Store) MGet(ctx context.Context, keys ...string) ([]redisValue, error) {
+	values, err := s.client.MGet(ctx, keys...).Result()
+	if err != nil {
+		return nil, err
+	}
+	results := make([]redisValue, len(values))
+	for i, value := range values {
+		if value != nil {
+			results[i] = redisValue{value: value.(string), found: true}
+		}
+	}
+	return results, nil
 }
 
-func (s redisV8Store) Del(ctx context.Context, keys ...string) error {
+func (s redisV8Store) Delete(ctx context.Context, keys ...string) error {
 	return s.client.Del(ctx, keys...).Err()
 }
 
-func (s redisV8Store) Exists(ctx context.Context, key string) (int64, error) {
-	return s.client.Exists(ctx, key).Result()
+func (s redisV8Store) Has(ctx context.Context, key string) (bool, error) {
+	result, err := s.client.Exists(ctx, key).Result()
+	return result > 0, err
 }
 
-func (s redisV8Store) Scan(ctx context.Context, cursor uint64, pattern string, count int64) ([]string, uint64, error) {
-	return s.client.Scan(ctx, cursor, pattern, count).Result()
-}
-
-func (s redisV8Store) FlushDB(ctx context.Context) error {
-	return s.client.FlushDB(ctx).Err()
+func (s redisV8Store) Flush(ctx context.Context, prefix string) error {
+	keys := keyspace{prefix: prefix}
+	if prefix == "" {
+		return s.client.FlushDB(ctx).Err()
+	}
+	var cursor uint64
+	for {
+		matches, nextCursor, err := s.client.Scan(ctx, cursor, keys.redisScanPattern(), 0).Result()
+		if err != nil {
+			return err
+		}
+		if len(matches) > 0 {
+			if err := s.client.Del(ctx, matches...).Err(); err != nil {
+				return err
+			}
+		}
+		if nextCursor == 0 {
+			return nil
+		}
+		cursor = nextCursor
+	}
 }
 
 func (s redisV8Store) TTL(ctx context.Context, key string) (time.Duration, error) {
 	return s.client.TTL(ctx, key).Result()
 }
 
-func (s redisV8Store) IncrBy(ctx context.Context, key string, value int64) (int64, error) {
-	return s.client.IncrBy(ctx, key, value).Result()
+func (s redisV8Store) Increment(ctx context.Context, key string, value any, kind numberKind) (any, error) {
+	switch kind {
+	case signedNumber, unsignedNumber:
+		return s.client.IncrBy(ctx, key, mustInt64(value)).Result()
+	case floatNumber:
+		return s.client.IncrByFloat(ctx, key, mustFloat64(value)).Result()
+	default:
+		return nil, errors.New("value is not a number")
+	}
 }
 
-func (s redisV8Store) DecrBy(ctx context.Context, key string, value int64) (int64, error) {
-	return s.client.DecrBy(ctx, key, value).Result()
-}
-
-func (s redisV8Store) IncrByFloat(ctx context.Context, key string, value float64) (float64, error) {
-	return s.client.IncrByFloat(ctx, key, value).Result()
-}
-
-func (s redisV8Store) IsNil(err error) bool {
-	return errors.Is(err, redisv8.Nil)
+func (s redisV8Store) Decrement(ctx context.Context, key string, value any, kind numberKind) (any, error) {
+	switch kind {
+	case signedNumber, unsignedNumber:
+		return s.client.DecrBy(ctx, key, mustInt64(value)).Result()
+	case floatNumber:
+		return s.client.IncrByFloat(ctx, key, 0-mustFloat64(value)).Result()
+	default:
+		return nil, errors.New("value is not a number")
+	}
 }
 
 type redisV9Store struct {
@@ -123,50 +161,86 @@ func (s redisV9Store) SetMany(ctx context.Context, items []redisSetItem) error {
 	return err
 }
 
-func (s redisV9Store) SetNX(ctx context.Context, key string, value any, ttl time.Duration) (bool, error) {
+func (s redisV9Store) Add(ctx context.Context, key string, value any, ttl time.Duration) (bool, error) {
 	return s.client.SetNX(ctx, key, value, ttl).Result()
 }
 
-func (s redisV9Store) Get(ctx context.Context, key string) (string, error) {
-	return s.client.Get(ctx, key).Result()
+func (s redisV9Store) Get(ctx context.Context, key string) (redisValue, error) {
+	value, err := s.client.Get(ctx, key).Result()
+	if errors.Is(err, redisv9.Nil) {
+		return redisValue{}, nil
+	}
+	return redisValue{value: value, found: true}, err
 }
 
-func (s redisV9Store) MGet(ctx context.Context, keys ...string) ([]any, error) {
-	return s.client.MGet(ctx, keys...).Result()
+func (s redisV9Store) MGet(ctx context.Context, keys ...string) ([]redisValue, error) {
+	values, err := s.client.MGet(ctx, keys...).Result()
+	if err != nil {
+		return nil, err
+	}
+	results := make([]redisValue, len(values))
+	for i, value := range values {
+		if value != nil {
+			results[i] = redisValue{value: value.(string), found: true}
+		}
+	}
+	return results, nil
 }
 
-func (s redisV9Store) Del(ctx context.Context, keys ...string) error {
+func (s redisV9Store) Delete(ctx context.Context, keys ...string) error {
 	return s.client.Del(ctx, keys...).Err()
 }
 
-func (s redisV9Store) Exists(ctx context.Context, key string) (int64, error) {
-	return s.client.Exists(ctx, key).Result()
+func (s redisV9Store) Has(ctx context.Context, key string) (bool, error) {
+	result, err := s.client.Exists(ctx, key).Result()
+	return result > 0, err
 }
 
-func (s redisV9Store) Scan(ctx context.Context, cursor uint64, pattern string, count int64) ([]string, uint64, error) {
-	return s.client.Scan(ctx, cursor, pattern, count).Result()
-}
-
-func (s redisV9Store) FlushDB(ctx context.Context) error {
-	return s.client.FlushDB(ctx).Err()
+func (s redisV9Store) Flush(ctx context.Context, prefix string) error {
+	keys := keyspace{prefix: prefix}
+	if prefix == "" {
+		return s.client.FlushDB(ctx).Err()
+	}
+	var cursor uint64
+	for {
+		matches, nextCursor, err := s.client.Scan(ctx, cursor, keys.redisScanPattern(), 0).Result()
+		if err != nil {
+			return err
+		}
+		if len(matches) > 0 {
+			if err := s.client.Del(ctx, matches...).Err(); err != nil {
+				return err
+			}
+		}
+		if nextCursor == 0 {
+			return nil
+		}
+		cursor = nextCursor
+	}
 }
 
 func (s redisV9Store) TTL(ctx context.Context, key string) (time.Duration, error) {
 	return s.client.TTL(ctx, key).Result()
 }
 
-func (s redisV9Store) IncrBy(ctx context.Context, key string, value int64) (int64, error) {
-	return s.client.IncrBy(ctx, key, value).Result()
+func (s redisV9Store) Increment(ctx context.Context, key string, value any, kind numberKind) (any, error) {
+	switch kind {
+	case signedNumber, unsignedNumber:
+		return s.client.IncrBy(ctx, key, mustInt64(value)).Result()
+	case floatNumber:
+		return s.client.IncrByFloat(ctx, key, mustFloat64(value)).Result()
+	default:
+		return nil, errors.New("value is not a number")
+	}
 }
 
-func (s redisV9Store) DecrBy(ctx context.Context, key string, value int64) (int64, error) {
-	return s.client.DecrBy(ctx, key, value).Result()
-}
-
-func (s redisV9Store) IncrByFloat(ctx context.Context, key string, value float64) (float64, error) {
-	return s.client.IncrByFloat(ctx, key, value).Result()
-}
-
-func (s redisV9Store) IsNil(err error) bool {
-	return errors.Is(err, redisv9.Nil)
+func (s redisV9Store) Decrement(ctx context.Context, key string, value any, kind numberKind) (any, error) {
+	switch kind {
+	case signedNumber, unsignedNumber:
+		return s.client.DecrBy(ctx, key, mustInt64(value)).Result()
+	case floatNumber:
+		return s.client.IncrByFloat(ctx, key, 0-mustFloat64(value)).Result()
+	default:
+		return nil, errors.New("value is not a number")
+	}
 }

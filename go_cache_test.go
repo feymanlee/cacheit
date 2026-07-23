@@ -124,6 +124,16 @@ func TestGoCacheComplexNumberOperationsReturnError(t *testing.T) {
 	assert.Error(t, err)
 }
 
+func TestGoCacheSetNumberPreservesGenericValueType(t *testing.T) {
+	driver := setupGoCacheDriver[int](t)
+
+	assert.NoError(t, driver.SetNumber("number", 2, time.Minute))
+
+	got, err := driver.Get("number")
+	assert.NoError(t, err)
+	assert.Equal(t, 2, got)
+}
+
 func TestGoCacheWithCtxReturnsDerivedDriver(t *testing.T) {
 	driver := setupGoCacheDriver[string](t)
 	ctx := context.WithValue(context.Background(), testContextKey{}, "derived")

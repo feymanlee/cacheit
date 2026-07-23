@@ -163,28 +163,48 @@ driver := cacheit.UseDefault[string]()
 ## API
 
 ```go
-type Driver[V any] interface {
+type CacheStore[V any] interface {
 	Add(key string, value V, t time.Duration) error
 	Set(key string, value V, t time.Duration) error
-	SetMany(many []Many[V]) error
 	Forever(key string, value V) error
 	Forget(key string) error
 	Del(key string) error
 	Flush() error
 	Get(key string) (V, error)
 	Has(key string) (bool, error)
+	TTL(key string) (time.Duration, error)
+}
+
+type CacheManyStore[V any] interface {
+	SetMany(many []Many[V]) error
 	Many(keys []string) (map[string]V, error)
 	DelMany(keys []string) error
 	ForgetMany(keys []string) error
+}
+
+type CacheNumberStore[V any] interface {
 	SetNumber(key string, value V, t time.Duration) error
 	Increment(key string, n V) (V, error)
 	Decrement(key string, n V) (V, error)
+}
+
+type CacheFillStore[V any] interface {
 	Remember(key string, ttl time.Duration, callback func() (V, error), force bool) (V, error)
 	RememberForever(key string, callback func() (V, error), force bool) (V, error)
 	RememberMany(keys []string, ttl time.Duration, callback func(notHitKeys []string) (map[string]V, error), force bool) (map[string]V, error)
-	TTL(key string) (time.Duration, error)
+}
+
+type CacheOptions[V any] interface {
 	WithCtx(ctx context.Context) Driver[V]
 	WithSerializer(serializer Serializer) Driver[V]
+}
+
+type Driver[V any] interface {
+	CacheStore[V]
+	CacheManyStore[V]
+	CacheNumberStore[V]
+	CacheFillStore[V]
+	CacheOptions[V]
 }
 ```
 

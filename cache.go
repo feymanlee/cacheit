@@ -11,7 +11,6 @@ import (
 	redisv8 "github.com/go-redis/redis/v8"
 	gocache "github.com/patrickmn/go-cache"
 	redisv9 "github.com/redis/go-redis/v9"
-	"github.com/samber/lo"
 )
 
 // DriverType DriverType
@@ -48,14 +47,12 @@ var (
 
 var registerDrivers sync.Map
 
-// Driver cache driver interface
-type Driver[V any] interface {
+// CacheStore cache item interface
+type CacheStore[V any] interface {
 	// Add Store an item in the cache if the key doesn't exist.
 	Add(key string, value V, t time.Duration) error
 	// Set Store an item in the cache for a given number of seconds.
 	Set(key string, value V, t time.Duration) error
-	// SetMany Store multiple items in the cache for a given number of seconds.
-	SetMany(many []Many[V]) error
 	// Forever Store an item in the cache indefinitely.
 	Forever(key string, value V) error
 	// Forget Remove an item from the cache.
@@ -68,6 +65,14 @@ type Driver[V any] interface {
 	Get(key string) (V, error)
 	// Has Determined if an item exists in the cache.
 	Has(key string) (bool, error)
+	// TTL Get cache ttl
+	TTL(key string) (time.Duration, error)
+}
+
+// CacheManyStore cache many items interface
+type CacheManyStore[V any] interface {
+	// SetMany Store multiple items in the cache for a given number of seconds.
+	SetMany(many []Many[V]) error
 	// Many Retrieve multiple items from the cache by key.
 	// Items not found in the cache will have a nil value.
 	Many(keys []string) (map[string]V, error)
@@ -76,24 +81,43 @@ type Driver[V any] interface {
 	// ForgetMany alias DelMany
 	// Remove multiple items from the cache.
 	ForgetMany(keys []string) error
+}
+
+// CacheNumberStore numeric cache interface
+type CacheNumberStore[V any] interface {
 	// SetNumber set the int64 value of an item in the cache.
 	SetNumber(key string, value V, t time.Duration) error
 	// Increment the value of an item in the cache.
 	Increment(key string, n V) (V, error)
 	// Decrement the value of an item in the cache.
 	Decrement(key string, n V) (V, error)
+}
+
+// CacheFillStore cache fill interface
+type CacheFillStore[V any] interface {
 	// Remember Get an item from the cache, or execute the given Closure and store the result.
 	Remember(key string, ttl time.Duration, callback func() (V, error), force bool) (V, error)
 	// RememberForever Get an item from the cache, or execute the given Closure and store the result forever.
 	RememberForever(key string, callback func() (V, error), force bool) (V, error)
 	// RememberMany Get many item from the cache, or execute the given Closure and store the result.
 	RememberMany(keys []string, ttl time.Duration, callback func(notHitKeys []string) (map[string]V, error), force bool) (map[string]V, error)
-	// TTL Get cache ttl
-	TTL(key string) (time.Duration, error)
+}
+
+// CacheOptions derived cache driver interface
+type CacheOptions[V any] interface {
 	// WithCtx with context
 	WithCtx(ctx context.Context) Driver[V]
 	// WithSerializer with cache serializer
 	WithSerializer(serializer Serializer) Driver[V]
+}
+
+// Driver cache driver interface
+type Driver[V any] interface {
+	CacheStore[V]
+	CacheManyStore[V]
+	CacheNumberStore[V]
+	CacheFillStore[V]
+	CacheOptions[V]
 }
 
 type baseDriver struct {
@@ -206,14 +230,9 @@ func Use[V any](driverName string) (Driver[V], error) {
 
 // get cache key
 func (d *baseDriver) getCacheKey(key string) string {
-	if d.prefix == "" {
-		return key
-	}
-	return fmt.Sprintf("%s:%s", d.prefix, key)
+	return keyspace{prefix: d.prefix}.cacheKey(key)
 }
 
 func (d *baseDriver) getCacheKeys(keys []string) []string {
-	return lo.Map(keys, func(key string, index int) string {
-		return d.getCacheKey(key)
-	})
+	return keyspace{prefix: d.prefix}.cacheKeys(keys)
 }

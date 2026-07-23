@@ -3,11 +3,7 @@ package cacheit
 import (
 	"context"
 	"fmt"
-	"reflect"
 	"time"
-
-	"github.com/samber/lo"
-	"github.com/spf13/cast"
 )
 
 // RedisDriver go-redis driver implemented
@@ -54,11 +50,11 @@ func (d *RedisDriver[V]) Many(keys []string) (map[string]V, error) {
 		return nil, err
 	}
 	for i, r := range result {
-		if r == nil {
+		if !r.found {
 			continue
 		}
 		var v V
-		err = d.serializer.UnSerialize([]byte(cast.ToString(r)), &v)
+		err = d.serializer.UnSerialize([]byte(r.value), &v)
 		if err != nil {
 			return nil, fmt.Errorf("deserialize cache item for key %q: %w", keys[i], err)
 		}
@@ -74,7 +70,7 @@ func (d *RedisDriver[V]) DelMany(keys []string) error {
 		return nil
 	}
 	cacheKeys := d.getCacheKeys(keys)
-	return d.redisStore.Del(d.ctx, cacheKeys...)
+	return d.redisStore.Delete(d.ctx, cacheKeys...)
 }
 
 func (d *RedisDriver[V]) ForgetMany(keys []string) error {
@@ -86,7 +82,7 @@ func (d *RedisDriver[V]) Add(key string, value V, t time.Duration) error {
 	if err != nil {
 		return err
 	}
-	res, err := d.redisStore.SetNX(d.ctx, d.getCacheKey(key), string(serialize), t)
+	res, err := d.redisStore.Add(d.ctx, d.getCacheKey(key), string(serialize), t)
 	if err != nil {
 		return err
 	}
@@ -105,7 +101,7 @@ func (d *RedisDriver[V]) Forever(key string, value V) error {
 }
 
 func (d *RedisDriver[V]) Forget(key string) error {
-	return d.redisStore.Del(d.ctx, d.getCacheKey(key))
+	return d.redisStore.Delete(d.ctx, d.getCacheKey(key))
 }
 
 func (d *RedisDriver[V]) Del(key string) error {
@@ -113,67 +109,41 @@ func (d *RedisDriver[V]) Del(key string) error {
 }
 
 func (d *RedisDriver[V]) Flush() error {
-	if d.prefix != "" {
-		var cursor uint64
-		pattern := d.prefix + ":*"
-		for {
-			keys, nextCursor, err := d.redisStore.Scan(d.ctx, cursor, pattern, 0)
-			if err != nil {
-				return err
-			}
-			if len(keys) > 0 {
-				if err := d.redisStore.Del(d.ctx, keys...); err != nil {
-					return err
-				}
-			}
-			if nextCursor == 0 {
-				return nil
-			}
-			cursor = nextCursor
-		}
-	}
-	return d.redisStore.FlushDB(d.ctx)
+	return d.redisStore.Flush(d.ctx, d.prefix)
 }
 
 func (d *RedisDriver[V]) Get(key string) (V, error) {
 	var result V
-	if value, err := d.redisStore.Get(d.ctx, d.getCacheKey(key)); err != nil {
-		if d.redisStore.IsNil(err) {
-			return result, ErrCacheMiss
-		}
-		return result, err
-	} else {
-		err = d.serializer.UnSerialize([]byte(value), &result)
+	value, err := d.redisStore.Get(d.ctx, d.getCacheKey(key))
+	if err != nil {
 		return result, err
 	}
+	if !value.found {
+		return result, ErrCacheMiss
+	}
+	err = d.serializer.UnSerialize([]byte(value.value), &result)
+	return result, err
 }
 
 func (d *RedisDriver[V]) Has(key string) (bool, error) {
-	result, err := d.redisStore.Exists(d.ctx, d.getCacheKey(key))
-	if err != nil {
-		return false, err
-	}
-	return result > 0, err
+	return d.redisStore.Has(d.ctx, d.getCacheKey(key))
 }
 
 func (d *RedisDriver[V]) SetNumber(key string, value V, t time.Duration) error {
-	if !isNumeric(value) {
-		return fmt.Errorf("the value for %v is not a number", value)
+	cacheValue, err := numericCacheValue(value)
+	if err != nil {
+		return err
 	}
-	return d.redisStore.Set(d.ctx, d.getCacheKey(key), value, t)
+	return d.redisStore.Set(d.ctx, d.getCacheKey(key), cacheValue, t)
 }
 
 func (d *RedisDriver[V]) Increment(key string, n V) (ret V, err error) {
-	var res any
-	switch reflect.TypeOf(n).Name() {
-	case "int", "int8", "int16", "int32", "int64", "uint", "uint8", "uint16", "uint32", "uint64":
-		res, err = d.redisStore.IncrBy(d.ctx, d.getCacheKey(key), cast.ToInt64(n))
-	case "float32", "float64":
-		res, err = d.redisStore.IncrByFloat(d.ctx, d.getCacheKey(key), cast.ToFloat64(n))
-	default:
+	kind := classifyNumber(n)
+	if kind == notNumber {
 		var res V
 		return res, fmt.Errorf("the value for %v is not a number", n)
 	}
+	res, err := d.redisStore.Increment(d.ctx, d.getCacheKey(key), n, kind)
 	if err != nil {
 		return
 	}
@@ -182,16 +152,12 @@ func (d *RedisDriver[V]) Increment(key string, n V) (ret V, err error) {
 }
 
 func (d *RedisDriver[V]) Decrement(key string, n V) (ret V, err error) {
-	var res any
-	switch reflect.TypeOf(n).Name() {
-	case "int", "int8", "int16", "int32", "int64", "uint", "uint8", "uint16", "uint32", "uint64":
-		res, err = d.redisStore.DecrBy(d.ctx, d.getCacheKey(key), cast.ToInt64(n))
-	case "float32", "float64":
-		res, err = d.redisStore.IncrByFloat(d.ctx, d.getCacheKey(key), 0-cast.ToFloat64(n))
-	default:
+	kind := classifyNumber(n)
+	if kind == notNumber {
 		var res V
 		return res, fmt.Errorf("the value for %v is not a number", n)
 	}
+	res, err := d.redisStore.Decrement(d.ctx, d.getCacheKey(key), n, kind)
 	if err != nil {
 		return
 	}
@@ -200,16 +166,7 @@ func (d *RedisDriver[V]) Decrement(key string, n V) (ret V, err error) {
 }
 
 func (d *RedisDriver[V]) Remember(key string, ttl time.Duration, callback func() (V, error), force bool) (result V, err error) {
-	if !force {
-		if result, err = d.Get(key); err == nil {
-			return
-		}
-	}
-	if result, err = callback(); err != nil {
-		return
-	}
-	err = d.Set(key, result, ttl)
-	return
+	return remember[V](d, key, ttl, callback, force)
 }
 
 func (d *RedisDriver[V]) RememberForever(key string, callback func() (V, error), force bool) (V, error) {
@@ -217,40 +174,7 @@ func (d *RedisDriver[V]) RememberForever(key string, callback func() (V, error),
 }
 
 func (d *RedisDriver[V]) RememberMany(keys []string, ttl time.Duration, callback func(notHitKeys []string) (map[string]V, error), force bool) (map[string]V, error) {
-	var (
-		notHitKeys []string
-		err        error
-	)
-	many := make(map[string]V)
-	if !force {
-		many, err = d.Many(keys)
-		if err != nil {
-			return nil, err
-		}
-		notHitKeys = lo.Without(keys, lo.Keys(many)...)
-		if len(notHitKeys) == 0 {
-			return many, nil
-		}
-	} else {
-		notHitKeys = keys
-	}
-	notCacheItems, err := callback(notHitKeys)
-	if err != nil {
-		return nil, err
-	}
-	var needCacheItems []Many[V]
-	for s, v := range notCacheItems {
-		needCacheItems = append(needCacheItems, Many[V]{
-			Key:   s,
-			Value: v,
-			TTL:   ttl,
-		})
-	}
-	err = d.SetMany(needCacheItems)
-	if err != nil {
-		return nil, err
-	}
-	return lo.Assign(many, notCacheItems), nil
+	return rememberMany[V](d, keys, ttl, callback, force)
 }
 
 func (d *RedisDriver[V]) TTL(key string) (ttl time.Duration, err error) {
@@ -267,11 +191,4 @@ func (d *RedisDriver[V]) WithSerializer(serializer Serializer) Driver[V] {
 	derived := *d
 	derived.serializer = serializer
 	return &derived
-}
-
-func normalizeTTL(ttl time.Duration) time.Duration {
-	if ttl == NoExpirationTTL {
-		return 0
-	}
-	return ttl
 }

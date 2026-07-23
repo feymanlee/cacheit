@@ -14,15 +14,6 @@ import (
 	"github.com/spf13/cast"
 )
 
-func isNumeric(v any) bool {
-	switch v.(type) {
-	case int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, float32, float64:
-		return true
-	default:
-		return false
-	}
-}
-
 func toAnyE[T any](a any) (T, error) {
 	var t T
 	switch any(t).(type) {
